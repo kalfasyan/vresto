@@ -14,6 +14,11 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    ignore:
+      # botocore pins python-dateutil<3.0.0, so major bumps can never resolve
+      # and make every grouped update job fail. Remove once botocore allows >=3.
+      - dependency-name: "python-dateutil"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /web/tests
     schedule:
