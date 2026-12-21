@@ -138,7 +138,7 @@ min_confidence = 80
 
 [tool.deptry]
 # The dev and docs extras hold tools, not imports.
-pep621_dev_dependency_groups = ["dev", "docs"]
+optional_dependencies_dev_groups = ["dev", "docs"]
 
 [tool.deptry.per_rule_ignores]
 # Optional progress bars; the downloader works without tqdm.

@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 
-FROM ghcr.io/osgeo/gdal:ubuntu-small-3.11.3
+FROM ghcr.io/osgeo/gdal:ubuntu-small-3.11.3@sha256:a7c6f68b9868420861be6dd51873ac464fc587ae3b6206b546408d67d697328e
 
 SHELL ["sh", "-exc"]
 
 # Copy uv from the official uv image
-COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.5@sha256:7bff3c3776ec467fc1437960f2c469d8beb30f536a6465a3350c647ccd260ec2 /uv /uvx /bin/
 
 # Install additional system dependencies and build tools
 RUN apt-get -qq update && \
