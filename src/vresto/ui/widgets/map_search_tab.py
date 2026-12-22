@@ -365,7 +365,7 @@ class MapSearchTab(OverlaysMixin, GridDensityMixin, TileStreamingMixin, PointIns
                     on_change=self._toggle_hires,
                 )
                 self._hires_switch.classes("text-xs")
-                self._hires_switch.tooltip("Off: stream 60 m TCI (~1–3 s, sharp at MGRS-tile zoom).\nOn: stream 10 m TCI (~15–20 s, full detail when zoomed in).")
+                self._hires_switch.tooltip("Off: stream 60 m TCI (~1–3 s, sharp at MGRS-tile zoom).\nOn: stream 10 m TCI (slower, more detail when zoomed in).\nAWS Open Data scenes always load the detail you zoom to.")
 
                 # Before/after: a second date of the streamed tile, shown left of a draggable divider.
                 with ui.row().classes("w-full items-center gap-2 no-wrap"):

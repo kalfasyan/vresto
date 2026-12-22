@@ -87,6 +87,36 @@ _GDAL_TUNING_DEFAULTS = {
 }
 
 
+# Creation options of the cached previews. Level 1 deflate on all cores writes ~4x faster than the
+# default level, for files of nearly the same size.
+PREVIEW_CREATION_OPTIONS = {
+    "compress": "deflate",
+    "zlevel": 1,
+    "num_threads": "all_cpus",
+    "interleave": "pixel",
+    "tiled": True,
+    "blockxsize": 256,
+    "blockysize": 256,
+}
+
+
+def _set_tuning_defaults() -> None:
+    """Export the tuning defaults that are not set yet. The caller holds ``_gdal_env_lock``."""
+    for k, v in _GDAL_TUNING_DEFAULTS.items():
+        if k not in os.environ:
+            os.environ[k] = v
+
+
+def apply_gdal_tuning() -> None:
+    """Set the GDAL tuning defaults for the whole process, keeping any value the user exported.
+
+    The tile servers read remote files in their own threads, which a ``rasterio.Env`` opened
+    elsewhere does not reach.
+    """
+    with _gdal_env_lock:
+        _set_tuning_defaults()
+
+
 @contextlib.contextmanager
 def _gdal_s3_env(access_key: str, secret_key: str, endpoint: str):
     """Set GDAL S3 env vars for the duration of a ``with`` block.
@@ -113,9 +143,7 @@ def _gdal_s3_env(access_key: str, secret_key: str, endpoint: str):
             old_vals[k] = os.environ.get(k)
             os.environ[k] = v
         # Apply tuning defaults only if not already set by the environment.
-        for k, v in _GDAL_TUNING_DEFAULTS.items():
-            if k not in os.environ:
-                os.environ[k] = v
+        _set_tuning_defaults()
     try:
         yield
     finally:

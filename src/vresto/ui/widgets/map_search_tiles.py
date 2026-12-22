@@ -222,7 +222,10 @@ class TileStreamingMixin:
         return True
 
     async def _fetch_tci(self, tile_code: str, product: ProductInfo) -> Optional[str]:
-        """Return the path of the product's cached TCI for ``tile_code``, streaming it first if needed.
+        """Return a path the tile server can read the product's TCI for ``tile_code`` from.
+
+        A public product is a COG, which is read in place. Any other product, or a public one that
+        cannot be read in place, is streamed into the local cache first unless it is there already.
 
         Returns None (after saying why in the activity log) when it cannot be streamed.
         """
@@ -231,6 +234,13 @@ class TileStreamingMixin:
         is_public = product.source == public_s2.PUBLIC_SOURCE
 
         self._add_message(f"📡 Streaming TCI ({resolution}) for {tile_code} ({product.sensing_date})...")
+
+        if is_public:
+            direct = await asyncio.to_thread(sentinel_stream_service.open_public_tci, product, tile_code, date)
+            if direct:
+                self._add_message(f"✅ TCI ready for {tile_code}")
+                self._add_message(f"ℹ️ {public_s2.PUBLIC_ATTRIBUTION}")
+                return direct
 
         cached = sentinel_stream_service.get_cached_tci_path(tile_code, date, resolution)
         if cached:
