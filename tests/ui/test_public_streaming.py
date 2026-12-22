@@ -120,6 +120,7 @@ class TestPublicStreaming:
         product = _public_product()
 
         with patch.dict(os.environ, {}, clear=True), patch(SERVICE) as service:
+            service.open_public_tci.return_value = None
             service.get_cached_tci_path.return_value = None
             service.stream_public_tci.return_value = "/cache/31UFS_20240101_60m_tci.tif"
             streamed = asyncio.run(widget._stream_product("31UFS", product))
@@ -133,10 +134,25 @@ class TestPublicStreaming:
         assert f"ℹ️ {PUBLIC_ATTRIBUTION}" in messages
         assert not any(STREAM_CREDENTIALS_HINT in m for m in messages)
 
+    def test_public_product_is_shown_in_place_without_a_download(self, mock_ui):
+        widget = self._widget()
+        product = _public_product()
+
+        with patch.dict(os.environ, {}, clear=True), patch(SERVICE) as service:
+            service.open_public_tci.return_value = "/vsicurl/https://example.test/TCI.tif"
+            streamed = asyncio.run(widget._stream_product("31UFS", product))
+
+        assert streamed is True
+        service.open_public_tci.assert_called_once_with(product, "31UFS", "20240101")
+        service.stream_public_tci.assert_not_called()
+        widget._display_tci_layer.assert_awaited_once_with("/vsicurl/https://example.test/TCI.tif", "31UFS")
+        assert f"ℹ️ {PUBLIC_ATTRIBUTION}" in _messages(widget)
+
     def test_cached_public_tile_still_names_its_source(self, mock_ui):
         widget = self._widget()
 
         with patch.dict(os.environ, {}, clear=True), patch(SERVICE) as service:
+            service.open_public_tci.return_value = None
             service.get_cached_tci_path.return_value = "/cache/31UFS_20240101_60m_tci.tif"
             streamed = asyncio.run(widget._stream_product("31UFS", _public_product()))
 
@@ -148,6 +164,7 @@ class TestPublicStreaming:
         widget = self._widget()
 
         with patch.dict(os.environ, {}, clear=True), patch(SERVICE) as service:
+            service.open_public_tci.return_value = None
             service.get_cached_tci_path.return_value = None
             service.stream_public_tci.return_value = None
             streamed = asyncio.run(widget._stream_product("31UFS", _public_product()))

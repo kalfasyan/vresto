@@ -22,7 +22,7 @@ from loguru import logger
 
 from vresto.api.catalog import ProductInfo
 from vresto.api.config import CopernicusConfig
-from vresto.services.gdal_env import _GDAL_TUNING_DEFAULTS, build_overviews
+from vresto.services.gdal_env import _GDAL_TUNING_DEFAULTS, PREVIEW_CREATION_OPTIONS, apply_gdal_tuning, build_overviews
 from vresto.services.sentinel_stream import DEFAULT_TCI_RESOLUTION, TciResolution
 
 EARTH_SEARCH_URL = "https://earth-search.aws.element84.com/v1"
@@ -235,6 +235,70 @@ def _vsicurl_url(href: str) -> str:
     return f"/vsicurl/{href}"
 
 
+def _preview_profile(src: Any, target_m: float) -> dict[str, Any]:
+    """Return the GeoTIFF profile of ``src`` shrunk to roughly ``target_m`` metres per pixel."""
+    from rasterio.transform import Affine
+
+    factor = max(1, round(target_m / src.res[0]), math.ceil(src.width / MAX_OUTPUT_WIDTH_PX))
+    width = max(1, round(src.width / factor))
+    height = max(1, round(src.height / factor))
+    profile = {
+        **PREVIEW_CREATION_OPTIONS,
+        "driver": "GTiff",
+        "dtype": src.dtypes[0],
+        "count": src.count,
+        "crs": src.crs,
+        "transform": src.transform * Affine.scale(src.width / width, src.height / height),
+        "width": width,
+        "height": height,
+    }
+    if src.nodata is not None:
+        profile["nodata"] = src.nodata
+    return profile
+
+
+def open_visual_cog(href: str, reference_path: Path) -> Optional[str]:
+    """Return a path from which the tile server can read a product's visual COG in place.
+
+    The COG has internal tiles and overviews, so the tile server fetches only the blocks a map
+    view needs, up to the native 10 m. Nothing is downloaded first. Opening the file here checks
+    that it can be read, and leaves its header in GDAL's cache for the tile server.
+
+    The overlays need a local raster with the scene's grid, but never its pixels. An empty (sparse)
+    one on the 60 m preview grid is written to ``reference_path`` for them.
+
+    Args:
+        href: ``https://`` or ``s3://`` href of the visual asset (the TCI COG).
+        reference_path: Where to write the empty reference raster, if it does not exist yet.
+
+    Returns:
+        A ``/vsicurl/`` path, or None when the COG cannot be read in place.
+    """
+    import rasterio
+
+    tmp_path = reference_path.with_name(f"{reference_path.stem}.{uuid.uuid4().hex}.part.tif")
+    t0 = time.perf_counter()
+    try:
+        path = _vsicurl_url(href)
+        apply_gdal_tuning()
+        with rasterio.open(path) as src:
+            if not src.overviews(1):
+                logger.warning(f"{href} has no overviews; caching a preview instead")
+                return None
+            profile = _preview_profile(src, _RESOLUTION_METRES["60m"])
+        if not reference_path.exists():
+            with rasterio.open(str(tmp_path), "w", **profile, sparse_ok=True):
+                pass
+            os.replace(tmp_path, reference_path)
+    except Exception as exc:
+        logger.warning(f"Cannot read {href} in place: {exc}")
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        return None
+    logger.info(f"[perf] public TCI opened in place: {href} [total {(time.perf_counter() - t0) * 1000:.0f} ms]")
+    return path
+
+
 def stream_visual_cog(
     href: str,
     cache_path: Path,
@@ -262,32 +326,13 @@ def stream_visual_cog(
 
     import rasterio
     from rasterio.enums import Resampling
-    from rasterio.transform import Affine
 
     tmp_path = cache_path.with_name(f"{cache_path.stem}.{uuid.uuid4().hex}.part.tif")
     t0 = time.perf_counter()
     try:
         with rasterio.Env(**_PUBLIC_GDAL_OPTIONS), rasterio.open(_vsicurl_url(href)) as src:
-            factor = max(1, round(target_m / src.res[0]), math.ceil(src.width / MAX_OUTPUT_WIDTH_PX))
-            out_width = max(1, round(src.width / factor))
-            out_height = max(1, round(src.height / factor))
-            data = src.read(out_shape=(src.count, out_height, out_width), resampling=Resampling.average)
-            transform = src.transform * Affine.scale(src.width / out_width, src.height / out_height)
-            profile = {
-                "driver": "GTiff",
-                "dtype": data.dtype,
-                "count": src.count,
-                "crs": src.crs,
-                "transform": transform,
-                "width": out_width,
-                "height": out_height,
-                "compress": "deflate",
-                "tiled": True,
-                "blockxsize": 256,
-                "blockysize": 256,
-            }
-            if src.nodata is not None:
-                profile["nodata"] = src.nodata
+            profile = _preview_profile(src, target_m)
+            data = src.read(out_shape=(src.count, profile["height"], profile["width"]), resampling=Resampling.average)
 
         with rasterio.open(str(tmp_path), "w", **profile) as dst:
             dst.write(data)
@@ -299,5 +344,5 @@ def stream_visual_cog(
             tmp_path.unlink(missing_ok=True)
         return None
 
-    logger.info(f"[perf] public TCI cached: {cache_path} ({out_width}x{out_height} px, {resolution}) [total {(time.perf_counter() - t0) * 1000:.0f} ms]")
+    logger.info(f"[perf] public TCI cached: {cache_path} ({profile['width']}x{profile['height']} px, {resolution}) [total {(time.perf_counter() - t0) * 1000:.0f} ms]")
     return str(cache_path)

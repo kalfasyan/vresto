@@ -7,16 +7,19 @@ quicklook URLs for instant preview while full-res loads in the background.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import threading
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Iterator, Literal, Optional
 
 from loguru import logger
 
-from vresto.services.gdal_env import _gdal_s3_env, build_overviews
+from vresto.services.gdal_env import PREVIEW_CREATION_OPTIONS, _gdal_s3_env, build_overviews
 
 if TYPE_CHECKING:
     from vresto.api.catalog import ProductInfo
@@ -77,6 +80,28 @@ def _cdse_s3_client(access_key: str, secret_key: str) -> Any:
             )
             _s3_clients[key] = client
         return client
+
+
+# CDSE allows a general user 4 concurrent S3 connections, so every scene download shares one pool.
+_DOWNLOAD_WORKERS = 4
+_DOWNLOAD_PART_BYTES = 8 * 1024 * 1024
+_download_pool = ThreadPoolExecutor(max_workers=_DOWNLOAD_WORKERS, thread_name_prefix="cdse-download")
+
+
+def _download_object(client: Any, bucket: str, key: str) -> bytes:
+    """Return a whole S3 object, fetched in parallel ranges."""
+
+    def _part(start: int) -> tuple[bytes, int]:
+        byte_range = f"bytes={start}-{start + _DOWNLOAD_PART_BYTES - 1}"
+        response = client.get_object(Bucket=bucket, Key=key, Range=byte_range)
+        return response["Body"].read(), int(response["ContentRange"].rsplit("/", 1)[1])
+
+    first, size = _download_pool.submit(_part, 0).result()
+    rest = _download_pool.map(_part, range(_DOWNLOAD_PART_BYTES, size, _DOWNLOAD_PART_BYTES))
+    data = b"".join([first, *(part for part, _ in rest)])
+    if len(data) != size:
+        raise OSError(f"Incomplete download of s3://{bucket}/{key}: {len(data)} of {size} bytes")
+    return data
 
 
 class SentinelStreamService:
@@ -171,9 +196,10 @@ class SentinelStreamService:
             p = self._cache_path(tile_code, date, res)  # type: ignore[arg-type]
             if p.exists():
                 return str(p)
-        legacy = self.cache_root / f"{tile_code}_{date}_tci.tif"
-        if legacy.exists():
-            return str(legacy)
+        # The last one is the empty grid written for scenes shown straight from the cloud.
+        for path in (self.cache_root / f"{tile_code}_{date}_tci.tif", self._reference_path(tile_code, date)):
+            if path.exists():
+                return str(path)
         return None
 
     def stream_tci(
@@ -206,6 +232,8 @@ class SentinelStreamService:
             logger.info(f"TCI cache hit: {cache_path}")
             return str(cache_path)
 
+        # Written under a temporary name, so an interrupted write never looks like a cached scene.
+        tmp_path = cache_path.with_name(f"{cache_path.stem}.{uuid.uuid4().hex}.part.tif")
         t_total = time.perf_counter()
         try:
             import rasterio
@@ -222,12 +250,12 @@ class SentinelStreamService:
 
             logger.info(f"Streaming TCI ({resolution}) from {tci_vsis3}")
 
-            with self._s3_env():
+            with self._s3_env(), self._local_copy(tci_vsis3) as source:
                 # First, peek at the source to decide which overview level to
                 # request. The peek is cheap (~300 ms, header-only range read)
                 # because GDAL_DISABLE_READDIR_ON_OPEN is set.
                 t_open = time.perf_counter()
-                with rasterio.open(tci_vsis3) as probe:
+                with rasterio.open(source) as probe:
                     factor = self._choose_overview_factor(probe)
                     src_width, src_height = probe.width, probe.height
                 # Translate factor (1, 2, 4, 8, 16) → OVERVIEW_LEVEL (-1, 0, 1, 2, 3).
@@ -239,10 +267,10 @@ class SentinelStreamService:
                 if overview_level >= 0:
                     open_kwargs["OVERVIEW_LEVEL"] = overview_level
 
-                with rasterio.open(tci_vsis3, **open_kwargs) as src:
+                with rasterio.open(source, **open_kwargs) as src:
                     open_ms = (time.perf_counter() - t_open) * 1000
                     out_width, out_height = src.width, src.height
-                    logger.info(f"[perf] stream_tci: rasterio.open(/vsis3/) {open_ms:.0f} ms (src {src_width}x{src_height}, factor={factor}, OVERVIEW_LEVEL={overview_level}, out {out_width}x{out_height})")
+                    logger.info(f"[perf] stream_tci: rasterio.open {open_ms:.0f} ms (src {src_width}x{src_height}, factor={factor}, OVERVIEW_LEVEL={overview_level}, out {out_width}x{out_height})")
 
                     t_read = time.perf_counter()
                     # Native-resolution read of the chosen overview — no
@@ -251,7 +279,7 @@ class SentinelStreamService:
                     data = src.read()
                     read_ms = (time.perf_counter() - t_read) * 1000
                     nbytes_mb = data.nbytes / (1024 * 1024)
-                    logger.info(f"[perf] stream_tci: src.read (S3 fetch + JP2 decode) {read_ms:.0f} ms ({nbytes_mb:.1f} MB decoded)")
+                    logger.info(f"[perf] stream_tci: src.read (JP2 decode) {read_ms:.0f} ms ({nbytes_mb:.1f} MB decoded)")
 
                     # Compute output transform
                     from rasterio.transform import from_bounds
@@ -259,6 +287,7 @@ class SentinelStreamService:
                     transform = from_bounds(*src.bounds, out_width, out_height)
 
                     profile = {
+                        **PREVIEW_CREATION_OPTIONS,
                         "driver": "GTiff",
                         "dtype": data.dtype,
                         "count": src.count,
@@ -266,10 +295,6 @@ class SentinelStreamService:
                         "transform": transform,
                         "width": out_width,
                         "height": out_height,
-                        "compress": "deflate",
-                        "tiled": True,
-                        "blockxsize": 256,
-                        "blockysize": 256,
                     }
 
             # Write GeoTIFF then build internal overviews so the local tile
@@ -277,14 +302,15 @@ class SentinelStreamService:
             # a pre-decoded pyramid level instead of re-decoding the full
             # raster on every HTTP request.
             t_write = time.perf_counter()
-            with rasterio.open(str(cache_path), "w", **profile) as dst:
+            with rasterio.open(str(tmp_path), "w", **profile) as dst:
                 dst.write(data)
             write_ms = (time.perf_counter() - t_write) * 1000
-            cache_mb = cache_path.stat().st_size / (1024 * 1024)
+            cache_mb = tmp_path.stat().st_size / (1024 * 1024)
             logger.info(f"[perf] stream_tci: GTiff write {write_ms:.0f} ms ({cache_mb:.1f} MB on disk)")
 
             t_ovr = time.perf_counter()
-            self._build_overviews(str(cache_path))
+            self._build_overviews(str(tmp_path))
+            os.replace(tmp_path, cache_path)
             logger.info(f"[perf] stream_tci: build_overviews {(time.perf_counter() - t_ovr) * 1000:.0f} ms")
 
             total_ms = (time.perf_counter() - t_total) * 1000
@@ -293,10 +319,43 @@ class SentinelStreamService:
 
         except Exception as e:
             logger.error(f"Failed to stream TCI for {tile_code}/{date}: {e}")
-            # Clean up partial file
-            if cache_path.exists():
-                cache_path.unlink()
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
             return None
+
+    @contextlib.contextmanager
+    def _local_copy(self, vsis3_path: str) -> Iterator[str]:
+        """Yield an in-memory copy of a ``/vsis3/`` file, or the path itself if it cannot be downloaded.
+
+        A JP2 has no index GDAL can use, so decoding it over ``/vsis3/`` visits every internal tile
+        one request after another and fetches many bytes more than once. Downloading the file once,
+        in parallel, and decoding it from memory is several times faster and gives the same pixels.
+        """
+        from rasterio.io import MemoryFile
+
+        t0 = time.perf_counter()
+        try:
+            bucket, key = vsis3_path.removeprefix("/vsis3/").split("/", 1)
+            data = _download_object(_cdse_s3_client(*_cdse_credentials()), bucket, key)
+        except Exception as e:
+            logger.warning(f"Could not download {vsis3_path} ({e}); reading it over /vsis3/")
+            yield vsis3_path
+            return
+        logger.info(f"[perf] stream_tci: S3 download {(time.perf_counter() - t0) * 1000:.0f} ms ({len(data) / (1024 * 1024):.1f} MB)")
+        with MemoryFile(data, ext=Path(key).suffix) as memory:
+            yield memory.name
+
+    def open_public_tci(self, product: ProductInfo, tile_code: str, date: str) -> Optional[str]:
+        """Return a path that shows a public product straight from AWS Open Data, or None.
+
+        Also leaves an empty reference raster in the cache, so the overlays find the tile's grid.
+        """
+        if not product.s3_path:
+            return None
+
+        from vresto.services.public_s2 import open_visual_cog
+
+        return open_visual_cog(product.s3_path, self._reference_path(tile_code, date))
 
     def stream_public_tci(
         self,
@@ -340,6 +399,10 @@ class SentinelStreamService:
     ) -> Path:
         """Compute cache file path for a given tile, date, and resolution."""
         return self.cache_root / f"{tile_code}_{date}_{resolution}_tci.tif"
+
+    def _reference_path(self, tile_code: str, date: str) -> Path:
+        """Path of the empty raster that holds the grid of a scene shown without a local copy."""
+        return self.cache_root / f"{tile_code}_{date}_grid.tif"
 
     def find_tci_path_in_product(
         self,
@@ -435,7 +498,7 @@ class SentinelStreamService:
         """Parse the sensing-datetime token (e.g. ``20200131T091231``) from a
         Sentinel-2 SAFE path. Returns ``None`` if no match.
         """
-        m = re.search(r"S2[AB]_MSIL(?:2A|1C)_(\d{8}T\d{6})_", prefix)
+        m = re.search(r"S2[A-D]_MSIL(?:2A|1C)_(\d{8}T\d{6})_", prefix)
         return m.group(1) if m else None
 
     def _choose_overview_factor(self, src) -> int:

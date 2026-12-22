@@ -61,6 +61,11 @@ def _tile_client_class():
     return TileClient
 
 
+def _is_readable_source(path: str) -> bool:
+    """True for an existing local file, or a remote file opened through GDAL's ``/vsicurl/``."""
+    return path.startswith("/vsicurl/https://") or os.path.exists(path)
+
+
 class TilePool:
     """Manages a pool of named TileClient instances with LRU eviction.
 
@@ -249,7 +254,7 @@ class TilePool:
         """Create a TileClient and register it in the pool."""
         # Validate path
         if isinstance(path, str):
-            if not os.path.exists(path):
+            if not _is_readable_source(path):
                 logger.error(f"Cannot get tile URL: file not found at {path}")
                 return None
         elif isinstance(path, list):
