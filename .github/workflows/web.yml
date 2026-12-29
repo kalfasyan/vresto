@@ -3,10 +3,10 @@ name: web
 # Browser smoke test for Vresto Lite (web/), at phone size in headless Chromium.
 on:
   pull_request:
-    paths: ["web/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "vercel.json", ".github/workflows/web.yml"]
   push:
     branches: [main]
-    paths: ["web/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "vercel.json", ".github/workflows/web.yml"]
   workflow_dispatch:
 
 permissions:

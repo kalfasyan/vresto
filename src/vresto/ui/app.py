@@ -16,7 +16,7 @@ from nicegui import app, ui
 from vresto._version import __version__
 from vresto.ui.map_interface import create_map_interface, read_shared_view
 from vresto.ui.public_mode import VisitorCredentials, is_public_mode, sweep_old_downloads
-from vresto.ui.runtime import should_auto_open_browser
+from vresto.ui.runtime import should_auto_open_browser, webserver_host
 from vresto.ui.tile_proxy import register_tile_proxy
 from vresto.ui.widgets.credentials_menu import CredentialsMenu
 
@@ -131,7 +131,7 @@ def main():
     """
     # Get port and host from environment variables
     port = int(os.getenv("NICEGUI_WEBSERVER_PORT", 8610))
-    host = os.getenv("NICEGUI_WEBSERVER_HOST", "0.0.0.0")
+    host = webserver_host()
 
     # Warm up slow first-use paths in the background, so the first clicks are as fast as later ones:
     # the scene index footers (coloured grid view), the ~1.3 s tile-server bootstrap (first MGRS tile)

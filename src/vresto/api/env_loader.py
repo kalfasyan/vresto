@@ -28,6 +28,12 @@ def write_env_file(path: Path, data: Dict[str, str]) -> None:
         lines.append(f"{k}={safe}")
 
     content = "\n".join(lines) + "\n"
+    # The file holds passwords, so only its owner may read it.
+    path.touch(mode=0o600, exist_ok=True)
+    try:
+        path.chmod(0o600)
+    except OSError as e:
+        logger.warning(f"Could not restrict permissions of {path}: {e}")
     path.write_text(content, encoding="utf-8")
     logger.info(f"Updated environment file: {path}")
 

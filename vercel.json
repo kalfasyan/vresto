@@ -3,5 +3,32 @@
   "framework": null,
   "installCommand": "true",
   "buildCommand": "rm -rf dist && mkdir -p dist/assets && cp web/*.html web/*.js web/*.css dist/ && cp docs/assets/vresto_logo.jpg dist/assets/",
-  "outputDirectory": "dist"
+  "outputDirectory": "dist",
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/ 'wasm-unsafe-eval'; style-src 'self' https://cdn.jsdelivr.net/npm/ 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' data: blob: https://earth-search.aws.element84.com https://*.amazonaws.com https://nominatim.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; worker-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "geolocation=(self), camera=(), microphone=(), payment=()"
+        }
+      ]
+    }
+  ]
 }

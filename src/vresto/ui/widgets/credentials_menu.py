@@ -196,6 +196,7 @@ class CredentialsMenu:
             # API Credentials Section
             ui.label("Copernicus API Credentials").classes("text-lg font-bold mb-2")
 
+            # Saved secrets are never put in the page: everything in an input is sent to the browser.
             # Status for API credentials
             if self.current_username and self.current_password:
                 ui.label("✅ API credentials found").classes("text-sm text-green-600 mb-2")
@@ -217,8 +218,7 @@ class CredentialsMenu:
 
             self.password_input = ui.input(
                 label="Copernicus Password",
-                value=self.current_password or "",
-                placeholder="Your password",
+                placeholder="Saved; leave empty to keep it" if self.current_password else "Your password",
                 password=True,
             ).classes("w-full mb-3")
             self.password_input.props("clearable")
@@ -249,8 +249,7 @@ class CredentialsMenu:
 
             self.secret_key_input = ui.input(
                 label="S3 Secret Key",
-                value=self.current_secret_key or "",
-                placeholder="Your S3 secret key",
+                placeholder="Saved; leave empty to keep it" if self.current_secret_key else "Your S3 secret key",
                 password=True,
             ).classes("w-full mb-3")
             self.secret_key_input.props("clearable")
@@ -303,6 +302,12 @@ class CredentialsMenu:
         # Endpoint is currently not in the UI, but we'll preserve it if it exists in env
         # Or we could add an input for it. For now, let's keep it as is or get from current config
         s3_endpoint = self.config.s3_endpoint or "https://eodata.dataspace.copernicus.eu/"
+
+        # The form never shows saved secrets, so an empty one keeps the saved value of the same account or key.
+        if not password and username == (self.current_username or ""):
+            password = self.current_password or ""
+        if not secret_key and access_key == (self.current_access_key or ""):
+            secret_key = self.current_secret_key or ""
 
         # API credentials are required
         if not username or not password:
