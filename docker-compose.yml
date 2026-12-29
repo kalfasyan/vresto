@@ -6,8 +6,9 @@ services:
     container_name: vresto-dashboard
     user: root
     ports:
-      - "8610:8610"
-      - "8611-8620:8611-8620"
+      # Only reachable from this computer: the app has no login. Set VRESTO_BIND=0.0.0.0 to share it on your network.
+      - "${VRESTO_BIND:-127.0.0.1}:8610:8610"
+      - "${VRESTO_BIND:-127.0.0.1}:8611-8620:8611-8620"
     volumes:
       - ./vresto_downloads:/root/vresto_downloads
     env_file:

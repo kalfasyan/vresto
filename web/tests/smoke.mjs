@@ -22,13 +22,16 @@ const PNG_1PX = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z/D/PwAG/gL+DHWJ3gAAAABJRU5ErkJggg==",
   "base64",
 );
+// Serve the page with the production security headers, so a too strict policy fails here first.
+const headers = Object.fromEntries(JSON.parse(await readFile(join(webRoot, "../vercel.json"), "utf8")).headers[0].headers.map((h) => [h.key, h.value]));
+headers["Content-Security-Policy"] = headers["Content-Security-Policy"].replace("connect-src ", "connect-src https://fixtures.test ");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 
 const server = createServer(async (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^\/+/, "") || "index.html";
   try {
     const body = await readFile(join(webRoot, path));
-    res.writeHead(200, { "Content-Type": TYPES[extname(path)] || "application/octet-stream" }).end(body);
+    res.writeHead(200, { ...headers, "Content-Type": TYPES[extname(path)] || "application/octet-stream" }).end(body);
   } catch {
     res.writeHead(404).end();
   }
@@ -52,7 +55,7 @@ async function openPage(query) {
   page.on("requestfailed", (r) => consoleLines.push(`request failed: ${r.url()} ${r.failure()?.errorText}`));
   if (process.env.VENDOR_DIR) {
     await page.route("https://cdn.jsdelivr.net/npm/**", (r) =>
-      r.fulfill({ path: join(process.env.VENDOR_DIR, r.request().url().split("/npm/")[1]) }));
+      r.fulfill({ path: join(process.env.VENDOR_DIR, r.request().url().split("/npm/")[1]), headers: { "Access-Control-Allow-Origin": "*" } }));
   }
   await page.route("https://earth-search.aws.element84.com/**", (r) => {
     const url = r.request().url();
@@ -178,6 +181,7 @@ try {
   assert.match(full, /^http:\/\/localhost:8610\/\?ll=.*&tile=31UFS&date=20250613&overlay=ndvi$/);
 
   assert.deepEqual(errors, [], "no uncaught page errors");
+  assert.deepEqual(consoleLines.filter((l) => /Content Security Policy|integrity/i.test(l)), [], "nothing blocked by the security headers");
   console.log("Vresto Lite smoke test passed");
 } catch (err) {
   console.error("Page errors:", errors);
